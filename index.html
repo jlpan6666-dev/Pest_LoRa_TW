@@ -1836,7 +1836,22 @@
                 c.batPow.innerText = (watts !== null ? watts.toFixed(2) + ' W · ' : '') +
                                      (a >= 0 ? '+' : '') + Math.round(a * 1000) + ' mA';
             }
+            c.batTs = recordTimeMs(d) || Date.now();
+            markBatteryStale(c);
         }
+
+        /* 太久沒有新資料就不要再顯示舊的「充電中」：捕蟲罐沒送資料時（例如 LoRa 模組
+           斷電），網頁只會停在最後一筆，看起來像還在充電。門檻取正常 10 分鐘間隔的 3 倍。 */
+        var BAT_STALE_MS = 30 * 60e3;
+        function markBatteryStale(c) {
+            if (c && c.batState && c.batTs && Date.now() - c.batTs > BAT_STALE_MS) {
+                c.batState.innerText = '⚠ 未更新';
+                c.batState.style.color = '#f87171';
+            }
+        }
+        setInterval(function () {
+            Object.keys(deviceCards).forEach(function (id) { markBatteryStale(deviceCards[id]); });
+        }, 60e3);
 
         function historyPointFromRecord(data) {
             data = data || {};
@@ -3746,6 +3761,7 @@ renderRegionUI();
             "充電中": "Charging",
             "放電中": "Discharging",
             "待機": "Idle",
+            "未更新": "Not updated",
             "隻": "insects",
             "[系統] 準備就緒...": "[System] Ready...",
 
