@@ -1788,6 +1788,56 @@
             return number === null ? '--' : number.toFixed(1);
         }
 
+        /* ══ 電池 ══════════════════════════════════════════════════════════
+           百分比用與捕蟲罐 OLED 同一條鋰電池分段曲線（zh_oled._BATTERY_CURVE）。
+           bat_a 來自 INA228，分流電阻串在電池那一段：正＝充進電池、負＝電池放電
+           （2026-12-03 實測）。有接充電時讀到的是「充電 − 負載」的淨值。
+           bat_w 只有大小，方向一律看 bat_a。舊韌體沒有這些欄位，就只顯示有的。 */
+        var BATTERY_CURVE = [[3.30, 0], [3.50, 5], [3.60, 10], [3.70, 20],
+                             [3.80, 40], [3.90, 60], [4.00, 80], [4.10, 90],
+                             [4.20, 100]];
+        var BAT_IDLE_A = 0.005;   // ±5 mA 內視為待機／已充飽，避免雜訊讓狀態跳來跳去
+
+        function batteryPercent(volts) {
+            if (volts <= BATTERY_CURVE[0][0]) return 0;
+            for (var i = 1; i < BATTERY_CURVE.length; i++) {
+                var hi = BATTERY_CURVE[i], lo = BATTERY_CURVE[i - 1];
+                if (volts <= hi[0]) {
+                    return Math.floor(lo[1] + (volts - lo[0]) / (hi[0] - lo[0]) * (hi[1] - lo[1]) + 0.5);
+                }
+            }
+            return 100;
+        }
+
+        function batteryState(amps) {
+            if (amps === null) return null;
+            if (amps > BAT_IDLE_A) return { text: '充電中', color: '#4ade80', icon: '⚡' };
+            if (amps < -BAT_IDLE_A) return { text: '放電中', color: '#fbbf24', icon: '🔻' };
+            return { text: '待機', color: '#94a3b8', icon: '⏸' };
+        }
+
+        function showBattery(c, d) {
+            if (!c || !c.bat) return;
+            const v = finiteNumberOrNull(hasOwnValue(d, 'bat_v') ? d.bat_v : d.bus_v);
+            const a = finiteNumberOrNull(d.bat_a);
+            const w = finiteNumberOrNull(d.bat_w);
+            if (v === null && a === null) return;          // 這筆沒有電池資料，保留上一次的顯示
+            if (v !== null) {
+                const pct = batteryPercent(v);
+                c.bat.innerText = pct;
+                c.bat.style.color = pct <= 20 ? '#f87171' : '';   // 20% 以下轉紅，提醒換電池
+                c.batv.innerText = v.toFixed(2);
+            }
+            const st = batteryState(a);
+            if (st) {
+                c.batState.innerText = st.icon + ' ' + st.text;
+                c.batState.style.color = st.color;
+                const watts = w !== null ? w : (v !== null ? Math.abs(v * a) : null);
+                c.batPow.innerText = (watts !== null ? watts.toFixed(2) + ' W · ' : '') +
+                                     (a >= 0 ? '+' : '') + Math.round(a * 1000) + ' mA';
+            }
+        }
+
         function historyPointFromRecord(data) {
             data = data || {};
             const soil = normalizeSoilData(data);
@@ -1844,6 +1894,11 @@
                         <div class="dash-card-value"><span data-f="temp">--</span> <span class="dash-card-unit">°C</span></div></div>
                     <div class="dash-card"><div class="dash-card-title">💧 環境濕度</div>
                         <div class="dash-card-value"><span data-f="humi">--</span> <span class="dash-card-unit">%</span></div></div>
+                    <div class="dash-card"><div class="dash-card-title">🔋 電池</div>
+                        <div class="dash-card-value"><span data-f="bat">--</span> <span class="dash-card-unit">%</span></div>
+                        <div style="margin-top:.3rem;font-size:.9rem;font-weight:600;"><span data-f="bat-state" style="color:var(--text-muted);">--</span></div>
+                        <div style="color:var(--text-muted);font-size:.82rem;margin-top:.15rem;">
+                            <span data-f="batv">--</span> V · <span data-f="bat-pow" data-noi18n>--</span></div></div>
                     <div class="dash-card"><div class="dash-card-title">🕐 最後更新</div>
                         <div class="dash-card-value" style="font-size:1.5rem;"><span data-f="ts">--</span></div></div>
                 </div>`;
@@ -1871,6 +1926,10 @@
                 soilTemp: block.querySelector('[data-f="soil-temp"]'),
                 soilHumi: block.querySelector('[data-f="soil-humi"]'),
                 ts: block.querySelector('[data-f="ts"]'),
+                bat: block.querySelector('[data-f="bat"]'),
+                batv: block.querySelector('[data-f="batv"]'),
+                batState: block.querySelector('[data-f="bat-state"]'),
+                batPow: block.querySelector('[data-f="bat-pow"]'),
             };
             refs.isSoil = wantsSoil;
             refs.block = block;
@@ -1896,6 +1955,7 @@
                 if (irNow !== null && c.ir) c.ir.innerText = irNow;
                 if (d.temp !== undefined && d.temp !== null && c.temp) c.temp.innerText = formatMetric(d.temp);
                 if (d.humi !== undefined && d.humi !== null && c.humi) c.humi.innerText = formatMetric(d.humi);
+                showBattery(c, d);
             }
             const measuredAt = recordTimeMs(d);
             if (measuredAt) c.ts.innerText = new Date(measuredAt).toLocaleString('zh-TW', { hour12: false });
@@ -3000,11 +3060,17 @@ function rgSummary(id) {
         ['💧', rgT('土壤濕度', 'Soil moisture'), v(c.soilHumi), '%'],
         ['🌡️', rgT('環境溫度', 'Air temp'), v(c.airTemp), '°C']
     ];
-    return [
+    var rows = [
         ['🪲', rgT('捕蟲數量', 'Insects'), v(c.ir), rgT('隻', '')],
         ['🌡️', rgT('溫度', 'Temp'), v(c.temp), '°C'],
         ['💧', rgT('濕度', 'Humidity'), v(c.humi), '%']
     ];
+    // 有電池資料才多一列；狀態文字取自詳細頁卡片（已經是目前語言）
+    if (v(c.bat) !== '--') {
+        var st = v(c.batState);
+        rows.push(['🔋', rgT('電量', 'Battery'), v(c.bat), '%' + (st !== '--' ? ' · ' + st : '')]);
+    }
+    return rows;
 }
 
 function rgBar(href, back, title, right, titleExtra) {
@@ -3676,6 +3742,10 @@ renderRegionUI();
             "環境溫度": "Temperature",
             "環境濕度": "Humidity",
             "最後更新": "Last update",
+            "電池": "Battery",
+            "充電中": "Charging",
+            "放電中": "Discharging",
+            "待機": "Idle",
             "隻": "insects",
             "[系統] 準備就緒...": "[System] Ready...",
 
